@@ -20,43 +20,46 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build release binaries
+        run: cargo build --release --bins
 
-      - name: Run benchmark
+      - name: Run diagnostic matrix
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p artifacts
           {
-            echo "# axum tcp nodelay benchmark"
+            echo "# axum tcp nodelay diagnostics"
             echo
             echo "Runner: $(uname -a)"
             echo "Rust: $(rustc --version)"
+            echo "nproc: $(nproc)"
             echo
-            echo "## cargo run --release -- 16 1000 3000"
-            cargo run --release -- 16 1000 3000
-            echo
-            echo "## cargo run --release -- 64 1000 3000"
-            cargo run --release -- 64 1000 3000
-            echo
-            echo "## cargo run --release -- 256 1000 3000"
-            cargo run --release -- 256 1000 3000
-          } | tee artifacts/benchmark.txt
+            if command -v lscpu >/dev/null 2>&1; then
+              echo "lscpu:"
+              lscpu
+              echo
+            fi
+            if [ -f /sys/fs/cgroup/cpu.max ]; then
+              echo "cpu.max: $(cat /sys/fs/cgroup/cpu.max)"
+              echo
+            fi
+            target/release/driver --concurrency 16,64,256 --warmup-ms 1000 --measure-ms 3000
+          } | tee artifacts/diagnostics.txt
 
       - name: Publish benchmark summary
         shell: bash
         run: |
           {
-            echo '## Benchmark Results'
+            echo '## Diagnostic Results'
             echo
             echo '```text'
-            cat artifacts/benchmark.txt
+            cat artifacts/diagnostics.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload benchmark artifact
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-results
-          path: artifacts/benchmark.txt
+          name: diagnostic-results
+          path: artifacts/diagnostics.txt

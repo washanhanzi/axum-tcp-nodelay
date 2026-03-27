@@ -1,63 +1,48 @@
 # axum-tcp-nodelay
 
-Minimal standalone repro for an HTTP/2 latency regression seen when accepted sockets are
-wrapped with `axum::serve(...).tap_io(|tcp_stream| tcp_stream.set_nodelay(true))`.
+Minimal standalone diagnostic harness for isolating HTTP/2 tail-latency behavior around
+`TCP_NODELAY`, axum, and hyper.
 
-This repo intentionally removes `connectrpc` and serves a single axum route that returns a
-manual gRPC-like unary response:
+The repo now splits the benchmark into separate processes:
 
-- `content-type: application/grpc`
-- a small length-prefixed body
-- `grpc-status: 0` trailers
+- `server`: starts one transport stack on an ephemeral port and prints the bound address
+- `client`: benchmarks one stack against a running server and prints a JSON result
+- `driver`: spawns the server and client as separate processes and runs a diagnostic matrix
 
-The benchmark client opens one plaintext HTTP/2 connection and issues concurrent unary
-requests against three server modes:
+The transport ladder currently covers:
 
-- `axum::serve`
-- `axum::serve + tap_io`
-- `axum::serve + nodelay`
+- `raw-tcp`
+- `hyper-http1`
+- `hyper-http2`
+- `hyper-grpc`
+- `axum-http2`
+- `axum-grpc`
 
-Run:
+The matrix varies:
+
+- server socket mode: `default`, `noop`, `nodelay`
+- client socket mode: `default`, `nodelay`
+- connection pattern: one shared connection or one connection per worker
+
+Run locally:
 
 ```bash
-cargo run --release -- 16 1000 3000
+cargo build --release --bins
+target/release/driver --concurrency 16,64,256 --warmup-ms 1000 --measure-ms 3000
 ```
 
 GitHub Actions:
 
 - pushing to branch `bench` runs `.github/workflows/bench.yml` on `ubuntu-latest`
-- the workflow writes the benchmark output to the job summary and uploads `benchmark-results`
+- the workflow builds all binaries, runs the driver matrix, writes the full output to the job summary, and uploads `diagnostic-results`
 
-Arguments are:
+Current local findings from the split-process harness:
 
-1. concurrency
-2. warmup milliseconds
-3. measurement milliseconds
+- `hyper-http1` stays clean, so the benchmark architecture itself is not enough to explain the `~40 ms` tail
+- one shared HTTP/2 connection with client-side defaults can show a `~40 ms` p99 at low concurrency
+- enabling `TCP_NODELAY` on the client side fixes that single-connection HTTP/2 case locally
+- enabling `TCP_NODELAY` on accepted server sockets makes the HTTP/2 cases much worse
+- one-request-per-connection HTTP/2 also shows the `~40 ms` tail with client-side defaults
 
-Observed on this machine on March 27, 2026:
-
-```text
-$ cargo run --release -- 16 1000 3000
-Mode                    Concurrency   Requests/sec     p50 (ms)     p99 (ms)
-------------------------------------------------------------------------------
-axum::serve                      16          27781         0.23         0.66
-axum::serve + tap_io             16          48252         0.21         0.50
-axum::serve + nodelay            16           2129         0.41        42.51
-
-$ cargo run --release -- 64 1000 3000
-Mode                    Concurrency   Requests/sec     p50 (ms)     p99 (ms)
-------------------------------------------------------------------------------
-axum::serve                      64          50054         1.28         1.74
-axum::serve + tap_io             64          47661         1.30         1.81
-axum::serve + nodelay            64           2874        42.00        44.27
-
-$ cargo run --release -- 256 1000 3000
-Mode                    Concurrency   Requests/sec     p50 (ms)     p99 (ms)
-------------------------------------------------------------------------------
-axum::serve                     256          48139         5.16         7.09
-axum::serve + tap_io            256          47011         5.15         7.44
-axum::serve + nodelay           256          41098         5.32        47.93
-```
-
-This reproduces the same qualitative behavior as the earlier benchmark without any
-`connectrpc` code in the server path.
+That points away from `connectrpc` or axum alone and toward a transport-level interaction
+between HTTP/2 request patterns and TCP delayed-ACK / tiny-write behavior.
