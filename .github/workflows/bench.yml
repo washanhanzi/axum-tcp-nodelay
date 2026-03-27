@@ -1,0 +1,62 @@
+name: Bench
+
+on:
+  push:
+    branches:
+      - bench
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Run benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          {
+            echo "# axum tcp nodelay benchmark"
+            echo
+            echo "Runner: $(uname -a)"
+            echo "Rust: $(rustc --version)"
+            echo
+            echo "## cargo run --release -- 16 1000 3000"
+            cargo run --release -- 16 1000 3000
+            echo
+            echo "## cargo run --release -- 64 1000 3000"
+            cargo run --release -- 64 1000 3000
+            echo
+            echo "## cargo run --release -- 256 1000 3000"
+            cargo run --release -- 256 1000 3000
+          } | tee artifacts/benchmark.txt
+
+      - name: Publish benchmark summary
+        shell: bash
+        run: |
+          {
+            echo '## Benchmark Results'
+            echo
+            echo '```text'
+            cat artifacts/benchmark.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results
+          path: artifacts/benchmark.txt

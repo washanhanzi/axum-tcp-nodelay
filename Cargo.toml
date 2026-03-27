@@ -1,0 +1,14 @@
+[package]
+name = "axum-tcp-nodelay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["client", "http2", "tokio"] }
+tokio = { version = "1", features = ["full"] }
